@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.*
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -20,14 +21,24 @@ import kotlin.concurrent.thread
 
 class AlarmService : Service() {
     companion object {
-        /** true, пока сервис жив (будильник звучит или читается брифинг). Процесс один, поэтому достаточно поля. */
-        @Volatile var active = false
         const val ACTION_FINISH = "com.umid.alarm.FINISH"
+
+        // Состояние для экрана будильника (процесс один, поэтому достаточно полей)
+        @Volatile var active = false
+        @Volatile var ringing = false
+        @Volatile var softAt = 0L
+        @Volatile var mainAt = 0L
+        @Volatile var snoozeLeft = 0
+        @Volatile var snoozeMin = 0
+        @Volatile var label = ""
     }
 
     private val h = Handler(Looper.getMainLooper())
     private lateinit var p: SharedPreferences
+    private lateinit var a: Alarm
+    private var snz = 0
     private var mp: MediaPlayer? = null
+    private var nagMp: MediaPlayer? = null
     private var rt: Ringtone? = null
     private var tts: TextToSpeech? = null
     private var ready = false
@@ -39,21 +50,31 @@ class AlarmService : Service() {
     private var started = false
     private var dismissed = false
     private var finished = false
-    private var ringing = false
+    private var softIsFile = false
     private var idx = 0
-    private var mainAt = 0L
-    private var softAt = 0L
     @Volatile private var weather = ""
-    private val esc: Int get() = p.getInt("esc", 2).coerceIn(1, 30)
 
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
-        if (i?.action == "DISMISS") { dismiss(); return START_NOT_STICKY }
+        when (i?.action) {
+            "DISMISS" -> { dismiss(); return START_NOT_STICKY }
+            "SNOOZE" -> { snooze(); return START_NOT_STICKY }
+        }
         if (started) return START_STICKY
         started = true
         active = true
-        p = getSharedPreferences("a", 0)
+        p = Store.prefs(this)
+        // какой будильник звонит: из интента, а при перезапуске системой (интент == null) — из сохранённого
+        val aid = i?.getLongExtra("id", -1L) ?: p.getLong("curId", -1L)
+        a = Store.get(this, aid) ?: Alarm(id = aid)
+        snz = i?.getIntExtra("snz", 0) ?: 0
+        mainAt = i?.getLongExtra("main", 0L) ?: p.getLong("curMain", 0L)
+        p.edit().putLong("curId", aid).putLong("curMain", mainAt).apply()
+        snoozeLeft = (a.snoozeMax - snz).coerceAtLeast(0)
+        snoozeMin = a.snoozeMin.coerceIn(1, 30)
+        label = a.label
+
         val nm = getSystemService(NotificationManager::class.java)
         nm.deleteNotificationChannel("alarm") // старый канал со звуком
         nm.createNotificationChannel(NotificationChannel("alarm2", "Будильник", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -62,19 +83,21 @@ class AlarmService : Service() {
         val fl = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val pi = PendingIntent.getActivity(this, 3, Intent(this, RingActivity::class.java), fl)
         val stopPi = PendingIntent.getService(this, 4, Intent(this, AlarmService::class.java).setAction("DISMISS"), fl)
-        val stopAct = Notification.Action.Builder(
-            Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Я встал", stopPi).build()
-        val n = Notification.Builder(this, "alarm2").setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Подъём").setContentText("Пора вставать").setCategory(Notification.CATEGORY_ALARM)
-            .setOngoing(true).setContentIntent(pi).setFullScreenIntent(pi, true).addAction(stopAct).build()
-        startForeground(7, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        val nb = Notification.Builder(this, "alarm2").setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("Подъём").setContentText(if (a.label.isBlank()) "Пора вставать" else a.label)
+            .setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(pi).setFullScreenIntent(pi, true)
+            .addAction(Notification.Action.Builder(
+                Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Я встал", stopPi).build())
+        if (snoozeLeft > 0) {
+            val snzPi = PendingIntent.getService(this, 5, Intent(this, AlarmService::class.java).setAction("SNOOZE"), fl)
+            nb.addAction(Notification.Action.Builder(
+                Icon.createWithResource(this, android.R.drawable.ic_media_pause), "Отложить на $snoozeMin мин", snzPi).build())
+        }
+        startForeground(7, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         wl = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "umid:alarm")
             .apply { acquire(2 * 60 * 60 * 1000L) }
         initTts()
         thread { weather = Weather.fetch(p) }
-        // время сигнала: из интента, а при перезапуске системой (интент == null) — из сохранённого
-        mainAt = i?.getLongExtra("main", 0L) ?: p.getLong("curMain", 0L)
-        p.edit().putLong("curMain", mainAt).apply()
         val now = System.currentTimeMillis()
         grabFocus()
         if (mainAt - now > 2000) startSoft(now) else startAlarm()
@@ -82,33 +105,47 @@ class AlarmService : Service() {
     }
 
     // ---------- звук ----------
+    private fun attrs(): AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+
     private fun volume(f: Float) {
         try {
-            val a = getSystemService(AudioManager::class.java)
-            if (origVol < 0) origVol = a.getStreamVolume(AudioManager.STREAM_ALARM) // чтобы вернуть как было
-            a.setStreamVolume(AudioManager.STREAM_ALARM, (a.getStreamMaxVolume(AudioManager.STREAM_ALARM) * f).toInt().coerceAtLeast(1), 0)
+            val am = getSystemService(AudioManager::class.java)
+            if (origVol < 0) origVol = am.getStreamVolume(AudioManager.STREAM_ALARM) // чтобы вернуть как было
+            am.setStreamVolume(AudioManager.STREAM_ALARM, (am.getStreamMaxVolume(AudioManager.STREAM_ALARM) * f).toInt().coerceAtLeast(1), 0)
         } catch (e: Exception) { }
     }
 
     private fun grabFocus() {
         try {
-            val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).build()
+            val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attrs()).build()
             getSystemService(AudioManager::class.java).requestAudioFocus(r)
             focus = r
         } catch (e: Exception) { }
     }
 
     private fun play(res: Int, v: Float): MediaPlayer? = try {
-        MediaPlayer.create(
-            this, res,
-            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build(),
-            getSystemService(AudioManager::class.java).generateAudioSessionId()
-        )?.apply { isLooping = true; setVolume(v, v); start() }
+        MediaPlayer.create(this, res, attrs(), getSystemService(AudioManager::class.java).generateAudioSessionId())
+            ?.apply { isLooping = true; setVolume(v, v); start() }
     } catch (e: Exception) { null }
 
-    /** Запасной вариант, если свой файл не проигрался: системный рингтон будильника. */
+    private fun playUri(u: Uri, v: Float): MediaPlayer? {
+        val m = MediaPlayer()
+        return try {
+            m.setAudioAttributes(attrs())
+            m.setDataSource(this, u)
+            m.isLooping = true
+            m.setVolume(v, v)
+            m.prepare()
+            m.start()
+            m
+        } catch (e: Exception) {
+            try { m.release() } catch (x: Exception) { }
+            null
+        }
+    }
+
+    /** Запасной вариант, если мелодия не проигралась: системный рингтон будильника. */
     private fun playFallback() {
         try {
             rt = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))?.apply {
@@ -122,9 +159,14 @@ class AlarmService : Service() {
     private fun stopSound() {
         try { mp?.release() } catch (e: Exception) { }
         mp = null
+        try { nagMp?.release() } catch (e: Exception) { }
+        nagMp = null
         try { rt?.stop() } catch (e: Exception) { }
         rt = null
     }
+
+    private fun fileUri(): Uri? = if (a.melody == Store.FILE && a.melodyUri.isNotBlank()) Uri.parse(a.melodyUri) else null
+    private fun track(): Track = Store.TRACKS[if (a.melody in Store.TRACKS.indices) a.melody else 0]
 
     private val ramp = object : Runnable {
         override fun run() {
@@ -136,26 +178,68 @@ class AlarmService : Service() {
     }
 
     private fun startSoft(now: Long) {
-        softAt = now; volume(0.6f); mp = play(R.raw.soft, 0.03f)
+        softAt = now; volume(0.6f)
+        val u = fileUri()
+        if (u != null) mp = playUri(u, 0.03f)
+        softIsFile = mp != null
+        if (mp == null) mp = play(track().soft, 0.03f)
         h.post(ramp)
         h.postDelayed({ startAlarm() }, mainAt - now)
     }
 
     private fun startAlarm() {
         ringing = true; h.removeCallbacks(ramp)
-        stopSound(); volume(1f)
-        mp = play(R.raw.alarm, 1f)
-        if (mp == null) playFallback()
-        h.postDelayed(nag, esc * 60000L)
+        volume(1f)
+        if (softIsFile && mp != null) {
+            try { mp?.setVolume(1f, 1f) } catch (e: Exception) { } // свой файл продолжает играть, но уже громко
+        } else {
+            stopSound()
+            mp = when (a.melody) {
+                Store.RINGTONE -> null
+                Store.FILE -> fileUri()?.let { playUri(it, 1f) }
+                else -> play(track().main, 1f)
+            }
+            if (mp == null) playFallback()
+        }
+        h.postDelayed(nag, a.esc.coerceIn(1, 30) * 60000L)
     }
 
     // ---------- подколы: чем дольше лежишь, тем чаще ----------
     private val nag = object : Runnable {
         override fun run() {
             if (!ringing) return
-            say(Phrases.get(idx++, p.getString("name", "Умид")!!), "nag")
-            h.postDelayed(this, maxOf(30000L, esc * 60000L - idx * 15000L))
+            val list = Phrases.raw(a)
+            val k = Phrases.slot(idx++, list.size)
+            val text = list[k].replace("{n}", Store.name(this@AlarmService))
+            sayNag(text, Store.recFile(this@AlarmService, a.id, k))
+            h.postDelayed(this, maxOf(30000L, a.esc.coerceIn(1, 30) * 60000L - idx * 15000L))
         }
+    }
+
+    /** Если для фразы есть твоя запись — играем её, иначе читаем текст системным голосом. */
+    private fun sayNag(text: String, rec: java.io.File) {
+        if (rec.exists() && rec.length() > 0) {
+            try {
+                nagMp?.release()
+                val m = MediaPlayer()
+                m.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                m.setDataSource(rec.path)
+                m.setOnCompletionListener { x ->
+                    h.post { if (ringing) mp?.setVolume(1f, 1f) }
+                    try { x.release() } catch (e: Exception) { }
+                    if (nagMp === x) nagMp = null
+                }
+                m.prepare()
+                mp?.setVolume(0.15f, 0.15f)
+                m.start()
+                nagMp = m
+                return
+            } catch (e: Exception) {
+                nagMp = null
+            }
+        }
+        say(text, "nag")
     }
 
     // ---------- озвучка ----------
@@ -176,7 +260,8 @@ class AlarmService : Service() {
                 override fun onError(id: String?) { onDone(id) }
             })
             ready = true
-            pending.toList().forEach { (t, i, fl) -> say(t, i, fl) }; pending.clear()
+            pending.toList().forEach { (t, i, fl) -> say(t, i, fl) }
+            pending.clear()
         }
     }
 
@@ -210,33 +295,56 @@ class AlarmService : Service() {
 
     private fun String.dot() = if (isEmpty() || last() in ".!?…") this else "$this."
 
+    private fun minWord(n: Int): String = when {
+        n % 10 == 1 && n % 100 != 11 -> "минуту"
+        n % 10 in 2..4 && n % 100 !in 12..14 -> "минуты"
+        else -> "минут"
+    }
+
     private fun briefing(): String {
-        val name = p.getString("name", "Умид")!!
+        val name = Store.name(this)
         val date = SimpleDateFormat("EEEE, d MMMM", Locale("ru")).format(Date())
-        val goals = p.getString("goals", "")!!.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val goals = a.goals.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val g = if (goals.isEmpty()) "Целей на сегодня нет. Добавь хотя бы одну."
         else "Цели на сегодня. " + goals.mapIndexed { i, s -> "${i + 1}. ${s.dot()}" }.joinToString(" ")
-        val (q, a) = Quotes.random(this)
-        val tail = if (q.isEmpty()) "" else " Мысль дня. ${q.dot()}" + (if (a.isEmpty()) "" else " ${a.dot()}")
+        val (q, au) = Quotes.random(this)
+        val tail = if (q.isEmpty()) "" else " Мысль дня. ${q.dot()}" + (if (au.isEmpty()) "" else " ${au.dot()}")
         return "Доброе утро, $name. Сегодня $date. $weather $g$tail"
     }
 
     // ---------- завершение ----------
-    private fun dismiss() {
-        if (!started) { stopSelf(); return }
-        if (dismissed) return
+    private fun stopAll() {
         dismissed = true; ringing = false
         h.removeCallbacksAndMessages(null)
         stopSound()
-        pending.clear(); try { tts?.stop() } catch (e: Exception) { }
+        pending.clear()
+        try { tts?.stop() } catch (e: Exception) { }
         sendBroadcast(Intent(ACTION_FINISH).setPackage(packageName)) // закрыть экран будильника
         volume(0.7f)
+    }
+
+    private fun dismiss() {
+        if (!started) { stopSelf(); return }
+        if (dismissed) return
+        stopAll()
+        Sched.cancelSnooze(this)
         val text = try { briefing() } catch (e: Exception) { "Доброе утро." }
         val parts = chunks(text)
         parts.forEachIndexed { k, s -> say(s, if (k == parts.lastIndex) "final" else "part", k == 0) }
         if (parts.isEmpty()) { done(); return }
         // страховка: даже если озвучка зависла, сервис гарантированно завершится
         h.postDelayed({ done() }, 60000L + text.length * 120L)
+    }
+
+    /** Отложить: гасим звук и ставим отдельный сигнал через N минут. */
+    private fun snooze() {
+        if (!started || dismissed || finished) return
+        if (a.snoozeMax - snz <= 0) return
+        stopAll()
+        val m = a.snoozeMin.coerceIn(1, 30)
+        Sched.snooze(this, a.id, System.currentTimeMillis() + m * 60000L, snz + 1)
+        say("Ладно. Ещё $m ${minWord(m)}. Но потом без поблажек.", "final", true)
+        h.postDelayed({ done() }, 20000L)
     }
 
     private fun done() {
@@ -246,7 +354,7 @@ class AlarmService : Service() {
     }
 
     override fun onDestroy() {
-        active = false
+        active = false; ringing = false
         h.removeCallbacksAndMessages(null)
         stopSound()
         try { tts?.shutdown() } catch (e: Exception) { }

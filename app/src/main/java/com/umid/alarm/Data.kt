@@ -1,53 +1,14 @@
 package com.umid.alarm
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.SharedPreferences
 import android.location.LocationManager
 import org.json.JSONObject
 import java.net.URL
-import java.util.Calendar
 import kotlin.random.Random
 
-object Sched {
-    /**
-     * Ставит будильник на ближайшее время после `after`. Срабатывает в начале «мягкой» фазы.
-     * Возвращает время основного сигнала или -1, если будильник выключен.
-     * Сигнал, который уже сработал (doneMain), повторно не ставится — иначе открытие приложения
-     * после подъёма снова запускало бы будильник.
-     */
-    fun set(c: Context, after: Long = System.currentTimeMillis()): Long {
-        val p = c.getSharedPreferences("a", 0)
-        val am = c.getSystemService(AlarmManager::class.java)
-        val base = Intent(c, AlarmReceiver::class.java).setAction("RING")
-        if (!p.getBoolean("on", true)) {
-            PendingIntent.getBroadcast(c, 1, base, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
-                ?.let { am.cancel(it); it.cancel() }
-            return -1
-        }
-        val now = System.currentTimeMillis()
-        var a = after
-        val done = p.getLong("doneMain", 0L)
-        if (done > 0 && done <= now + 3 * 3600_000L) a = maxOf(a, done)
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, p.getInt("h", 7).coerceIn(0, 23)); set(Calendar.MINUTE, p.getInt("m", 0).coerceIn(0, 59))
-            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            while (timeInMillis <= a) add(Calendar.DAY_OF_YEAR, 1)
-        }
-        val main = cal.timeInMillis
-        val trigger = maxOf(main - p.getInt("soft", 10).coerceIn(0, 60) * 60000L, now + 1500)
-        val fl = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val pi = PendingIntent.getBroadcast(c, 1, base.putExtra("main", main), fl)
-        val show = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java), fl)
-        am.setAlarmClock(AlarmManager.AlarmClockInfo(trigger, show), pi)
-        return main
-    }
-}
-
 object Phrases {
-    private val L = listOf(
+    val DEFAULT = listOf(
         "{n}, у тебя вообще есть планы сегодня подняться? Город сам себя не спасёт.",
         "{n}, подъём. Каждая минута в кровати отбирается у твоих целей.",
         "Ноги на пол. Прямо сейчас. Не через минуту.",
@@ -59,7 +20,20 @@ object Phrases {
         "{n}, я могу так до вечера. А ты?",
         "Хватит. Вставай. Сейчас же."
     )
-    fun get(i: Int, n: String) = (if (i < L.size) L[i] else L[L.size - 4 + (i - L.size) % 4]).replace("{n}", n)
+
+    /** Фразы будильника: свои (по строке) или стандартные. {n} в тексте заменяется на имя. */
+    fun raw(a: Alarm): List<String> {
+        val custom = a.nags.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return if (custom.isEmpty()) DEFAULT else custom
+    }
+
+    /** Какую по счёту фразу брать на i-м подколе: сначала по порядку, потом крутим четыре последние. */
+    fun slot(i: Int, n: Int): Int = when {
+        n <= 0 -> 0
+        i < n -> i
+        n >= 4 -> n - 4 + (i - n) % 4
+        else -> i % n
+    }
 }
 
 object Quotes {

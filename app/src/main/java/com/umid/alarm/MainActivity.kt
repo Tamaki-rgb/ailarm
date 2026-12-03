@@ -2,90 +2,113 @@ package com.umid.alarm
 
 import android.app.Activity
 import android.app.NotificationManager
-import android.app.TimePickerDialog
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
-    private lateinit var p: SharedPreferences
-    private lateinit var timeTv: TextView
-    private lateinit var sw: Switch
-    private lateinit var name: EditText
-    private lateinit var soft: EditText
-    private lateinit var esc: EditText
-    private lateinit var goals: EditText
+    private lateinit var ui: Ui
+    private lateinit var heroBig: TextView
+    private lateinit var heroSub: TextView
+    private lateinit var master: Switch
     private lateinit var warn: LinearLayout
     private lateinit var stopCard: LinearLayout
-    private var ui = false
-    private var hh = 7
-    private var mm = 0
+    private lateinit var listBox: LinearLayout
+    private lateinit var name: EditText
+    private val h = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() { hero(); h.postDelayed(this, 15000) }
+    }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun box(a: Int, r: Int, stroke: Int = 0x33FFFFFF) =
-        GradientDrawable().apply { setColor(a); cornerRadius = dp(r).toFloat(); setStroke(dp(1), stroke) }
-    private fun tv(s: String, size: Float = 15f, a: Int = 200) =
-        TextView(this).apply { text = s; textSize = size; setTextColor(Color.argb(a, 255, 255, 255)) }
-    private fun lbl(s: String) = tv(s, 13f, 150).apply { setPadding(0, dp(12), 0, dp(4)) }
-    private fun et(v: String, num: Boolean = false, multi: Boolean = false) = EditText(this).apply {
-        setText(v); setTextColor(Color.WHITE); background = box(0x14FFFFFF, 12); setPadding(dp(14), dp(10), dp(14), dp(10))
-        if (num) inputType = InputType.TYPE_CLASS_NUMBER
-        if (multi) { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE; minLines = 4; gravity = Gravity.TOP
-            hint = "Одна цель — одна строка"; setHintTextColor(Color.argb(90, 255, 255, 255)) }
-    }
-    private fun btn(s: String, accent: Boolean, f: () -> Unit) = Button(this).apply {
-        text = s; isAllCaps = false; setTextColor(if (accent) Color.parseColor("#06222B") else Color.WHITE)
-        background = if (accent) box(Color.parseColor("#2DD4BF"), 16, 0) else box(0x1AFFFFFF, 16)
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
-        setOnClickListener { f() }
-    }
-    private fun card(vararg v: View) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(16), dp(18), dp(16)); background = box(0x1AFFFFFF, 24)
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }
-        v.forEach { addView(it) }
-    }
-    private fun blob(c: String, g: Int, tx: Int, ty: Int) = View(this).apply {
-        background = GradientDrawable().apply {
-            gradientType = GradientDrawable.RADIAL_GRADIENT; gradientRadius = dp(180).toFloat()
-            colors = intArrayOf(Color.parseColor("#88$c"), Color.parseColor("#00$c"))
-        }
-        layoutParams = FrameLayout.LayoutParams(dp(360), dp(360), g); translationX = dp(tx).toFloat(); translationY = dp(ty).toFloat()
-    }
-    private fun showTime() { timeTv.text = "%02d:%02d".format(hh, mm) }
     private fun go(i: Intent) {
         try { startActivity(i) } catch (e: Exception) { Toast.makeText(this, "Не удалось открыть настройки", Toast.LENGTH_SHORT).show() }
     }
 
-    /** Сохраняет все поля и перепоставляет будильник. Вызывается кнопкой, при смене времени/переключателя и при уходе с экрана. */
-    private fun save(toast: Boolean) {
-        if (!ui) return
-        val s = (soft.text.toString().toIntOrNull() ?: 10).coerceIn(0, 60)
-        val e = (esc.text.toString().toIntOrNull() ?: 2).coerceIn(1, 30)
-        p.edit().putInt("h", hh).putInt("m", mm).putBoolean("on", sw.isChecked)
-            .putString("name", name.text.toString().trim().ifBlank { "Умид" }.take(30))
-            .putInt("soft", s).putInt("esc", e)
-            .putString("goals", goals.text.toString()).apply()
-        val t = try { Sched.set(this) } catch (ex: Exception) { -2L }
-        if (!toast) return
-        soft.setText(s.toString()); esc.setText(e.toString())
-        val left = t - System.currentTimeMillis()
-        val msg = when {
-            t == -2L -> "Не удалось поставить будильник"
-            t < 0 -> "Будильник выключен"
-            else -> "Сигнал через ${left / 3600000} ч ${left / 60000 % 60} мин"
+    /** Крупный блок: сколько осталось до ближайшего будильника. */
+    private fun hero() {
+        val n = Sched.next(this)
+        if (n == null) {
+            val on = Store.master(this)
+            heroBig.text = if (on) "Будильников нет" else "Всё выключено"
+            heroSub.text = if (on) "Нажми «Новый будильник» ниже" else "Включи переключатель «Все будильники»"
+            return
         }
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        val a = n.first
+        val main = n.second
+        val left = main - System.currentTimeMillis()
+        val d = left / 86400000
+        val hr = left / 3600000 % 24
+        val mi = left / 60000 % 60
+        heroBig.text = when {
+            d > 0 -> "Через $d д $hr ч"
+            hr > 0 -> "Через $hr ч $mi мин"
+            mi > 0 -> "Через $mi мин"
+            else -> "Меньше минуты"
+        }
+        val day = SimpleDateFormat("EEEE", Locale("ru")).format(Date(main))
+        heroSub.text = day + ", " + a.time() + (if (a.label.isBlank()) "" else " · " + a.label)
+    }
+
+    private fun alarmCard(a: Alarm): LinearLayout {
+        val sw = ui.sw("")
+        sw.isChecked = a.on
+        val time = ui.thin(a.time(), 46f)
+        val sub = ui.tv(if (a.label.isBlank()) a.daysText() else a.label + " · " + a.daysText(), 14f, 170)
+        val days = LinearLayout(this)
+        days.orientation = LinearLayout.HORIZONTAL
+        days.setPadding(0, ui.dp(6), 0, 0)
+        if (a.days != 0) {
+            for (i in 0..6) {
+                val on = ((a.days shr i) and 1) == 1
+                val t = ui.tv(Store.DAYS[i], 12f, if (on) 255 else 70, on)
+                if (on) t.setTextColor(Ui.TEAL)
+                t.setPadding(0, 0, ui.dp(9), 0)
+                days.addView(t)
+            }
+        }
+        val left = LinearLayout(this)
+        left.orientation = LinearLayout.VERTICAL
+        left.addView(time); left.addView(sub); left.addView(days)
+        left.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.addView(left); row.addView(sw)
+        val card = ui.card(row)
+        card.alpha = if (a.on) 1f else 0.55f
+        card.setOnClickListener { startActivity(Intent(this, EditActivity::class.java).putExtra("id", a.id)) }
+        ui.press(card)
+        sw.setOnCheckedChangeListener { _, v ->
+            a.on = v
+            Store.upsert(this, a)
+            Sched.update(this)
+            card.animate().alpha(if (v) 1f else 0.55f).setDuration(200).start()
+            hero()
+        }
+        return card
+    }
+
+    private fun render() {
+        listBox.removeAllViews()
+        val l = Store.load(this).sortedWith(compareBy<Alarm>({ it.h }, { it.m }))
+        if (l.isEmpty()) listBox.addView(ui.card(ui.tv("Пока нет ни одного будильника.", 15f, 200)))
+        l.forEachIndexed { i, a ->
+            val v = alarmCard(a)
+            listBox.addView(v)
+            ui.animateIn(v, i)
+        }
     }
 
     /** Предупреждения о выключенных уведомлениях и кнопка остановки, если будильник играет. */
@@ -93,12 +116,12 @@ class MainActivity : Activity() {
         val nm = getSystemService(NotificationManager::class.java)
         warn.removeAllViews()
         if (!nm.areNotificationsEnabled()) {
-            warn.addView(btn("⚠ Уведомления выключены: экран будильника не появится. Нажми, чтобы разрешить", false) {
+            warn.addView(ui.btn("⚠ Уведомления выключены: экран будильника не появится. Нажми, чтобы разрешить", false) {
                 go(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
             })
         }
         if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) {
-            warn.addView(btn("⚠ Разреши полноэкранные уведомления, иначе экран будильника не покажется на заблокированном телефоне", false) {
+            warn.addView(ui.btn("⚠ Разреши полноэкранные уведомления, иначе экран будильника не покажется на заблокированном телефоне", false) {
                 go(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
             })
         }
@@ -108,59 +131,52 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        p = getSharedPreferences("a", 0); hh = p.getInt("h", 7); mm = p.getInt("m", 0)
-        timeTv = tv("", 76f, 255).apply {
-            typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL); gravity = Gravity.CENTER
-            setOnClickListener { TimePickerDialog(this@MainActivity, { _, a, c -> hh = a; mm = c; showTime(); save(false) }, hh, mm, true).show() }
+        ui = Ui(this)
+        heroBig = ui.thin("", 36f)
+        heroSub = ui.tv("", 15f, 180)
+        master = ui.sw("Все будильники")
+        master.isChecked = Store.master(this)
+        master.setOnCheckedChangeListener { _, v ->
+            Store.setMaster(this, v)
+            Sched.update(this)
+            hero()
         }
-        showTime()
-        sw = Switch(this).apply { text = "Будильник включён"; setTextColor(Color.WHITE); isChecked = p.getBoolean("on", true) }
-        sw.setOnCheckedChangeListener { _, _ -> save(false) }
-        name = et(p.getString("name", "Умид")!!)
-        soft = et(p.getInt("soft", 10).toString(), num = true)
-        esc = et(p.getInt("esc", 2).toString(), num = true)
-        goals = et(p.getString("goals", "")!!, multi = true)
-        warn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        stopCard = card(
-            tv("Будильник сейчас звучит", 16f, 255),
-            btn("Остановить", true) {
+        warn = LinearLayout(this)
+        warn.orientation = LinearLayout.VERTICAL
+        warn.visibility = View.GONE
+        stopCard = ui.card(
+            ui.tv("Будильник сейчас звучит", 16f, 255),
+            ui.btn("Остановить", true) {
                 startService(Intent(this, AlarmService::class.java).setAction("DISMISS"))
                 stopCard.visibility = View.GONE
             })
         stopCard.visibility = View.GONE
+        listBox = LinearLayout(this)
+        listBox.orientation = LinearLayout.VERTICAL
+        name = ui.et(Store.name(this))
 
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(64), dp(20), dp(40)) }
-        col.addView(tv("Подъём", 14f, 140)); col.addView(timeTv)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(ui.dp(20), ui.dp(56), ui.dp(20), ui.dp(40))
+        col.addView(ui.tv("ПОДЪЁМ", 13f, 130, true))
+        col.addView(heroBig)
+        col.addView(heroSub)
         col.addView(warn)
         col.addView(stopCard)
-        col.addView(card(sw))
-        col.addView(card(tv("Цели на день", 16f, 255), goals))
-        col.addView(card(tv("Настройки", 16f, 255),
-            lbl("Как к тебе обращаться"), name,
-            lbl("Мягкая мелодия за сколько минут до сигнала (0–60)"), soft,
-            lbl("Подколы каждые N минут после сигнала (1–30)"), esc))
-        col.addView(card(
-            btn("Сохранить", true) { save(true) },
-            btn("Выбрать голос озвучки", false) {
+        col.addView(ui.card(master))
+        col.addView(listBox)
+        col.addView(ui.btn("＋ Новый будильник", true) { startActivity(Intent(this, EditActivity::class.java)) })
+        col.addView(ui.card(
+            ui.tv("Общие настройки", 16f, 255),
+            ui.lbl("Как к тебе обращаться"), name,
+            ui.btn("Выбрать голос озвучки", false) {
                 try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (e: Exception) { go(Intent(Settings.ACTION_SETTINGS)) }
             },
-            btn("Не ограничивать батарею (Xiaomi, Samsung, Huawei)", false) {
+            ui.btn("Не ограничивать батарею (Xiaomi, Samsung, Huawei)", false) {
                 go(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            },
-            btn("Тест (мелодия 20 секунд, потом сигнал)", false) {
-                startForegroundService(Intent(this, AlarmService::class.java).putExtra("main", System.currentTimeMillis() + 20000))
-                timeTv.postDelayed({ refresh() }, 1500)
             }))
+        setContentView(ui.root(col))
 
-        val root = FrameLayout(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor("#0B1020"), Color.parseColor("#1A1245"), Color.parseColor("#0A2F38")))
-            addView(blob("4F46E5", Gravity.TOP or Gravity.END, 100, -60))
-            addView(blob("14B8A6", Gravity.BOTTOM or Gravity.START, -100, 80))
-            addView(ScrollView(this@MainActivity).apply { addView(col) })
-        }
-        setContentView(root)
-        ui = true
         if (b == null) {
             val need = ArrayList<String>()
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -169,13 +185,32 @@ class MainActivity : Activity() {
                 need.add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
             if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
         }
-        // будильник ставится сразу при первом запуске, не дожидаясь кнопки «Сохранить»
-        save(false)
+        try { Sched.update(this) } catch (e: Exception) { }
     }
 
-    override fun onResume() { super.onResume(); Loc.cache(this); refresh() }
-    override fun onPause() { save(false); super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        Loc.cache(this)
+        if (master.isChecked != Store.master(this)) master.isChecked = Store.master(this)
+        render()
+        refresh()
+        h.post(tick)
+    }
+
+    override fun onPause() {
+        h.removeCallbacks(tick)
+        Store.prefs(this).edit().putString("name", name.text.toString().trim().ifBlank { "Умид" }.take(30)).apply()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        ui.stop()
+        super.onDestroy()
+    }
+
     override fun onRequestPermissionsResult(r: Int, perms: Array<out String>, g: IntArray) {
-        super.onRequestPermissionsResult(r, perms, g); Loc.cache(this); refresh()
+        super.onRequestPermissionsResult(r, perms, g)
+        Loc.cache(this)
+        refresh()
     }
 }
