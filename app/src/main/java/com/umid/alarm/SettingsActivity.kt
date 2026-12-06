@@ -33,7 +33,7 @@ class SettingsActivity : GlassActivity() {
             lbl("Как к тебе обращаться"),
             field(p.getString("name", "Умид")!!, "Имя") { p.edit().putString("name", it.trim().ifBlank { "Умид" }).apply() },
             lbl("Мягкая мелодия за сколько минут до сигнала (0 — без неё)"),
-            stepper(p.getInt("soft", 10), 0, 30, "мин") { p.edit().putInt("soft", it).apply(); Sched.set(this) },
+            stepper(p.getInt("soft", 10), 0, 30, "мин") { p.edit().putInt("soft", it).apply(); LegacySched.set(this) },
             lbl("Подколы голосом каждые"),
             stepper(p.getInt("esc", 2), 1, 10, "мин") { p.edit().putInt("esc", it).apply() }
         )

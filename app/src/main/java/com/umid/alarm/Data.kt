@@ -11,7 +11,7 @@ import java.net.URL
 import java.util.Calendar
 import kotlin.random.Random
 
-object Sched {
+object LegacySched {
     /** Ставит будильник на ближайшее время после `after`. Срабатывает в начале «мягкой» фазы. Возвращает время сигнала или -1. */
     fun set(c: Context, after: Long = System.currentTimeMillis()): Long {
         val p = c.getSharedPreferences("a", 0)
@@ -34,7 +34,7 @@ object Sched {
 }
 
 object Phrases {
-    private val L = listOf(
+    val DEFAULT = listOf(
         "{n}, у тебя вообще есть планы сегодня подняться? Город сам себя не спасёт.",
         "{n}, подъём. Каждая минута в кровати отбирается у твоих целей.",
         "Ноги на пол. Прямо сейчас. Не через минуту.",
@@ -46,7 +46,7 @@ object Phrases {
         "{n}, я могу так до вечера. А ты?",
         "Хватит. Вставай. Сейчас же."
     )
-    fun get(i: Int, n: String) = (if (i < L.size) L[i] else L[L.size - 4 + (i - L.size) % 4]).replace("{n}", n)
+    fun get(i: Int, n: String) = (if (i < DEFAULT.size) DEFAULT[i] else DEFAULT[DEFAULT.size - 4 + (i - DEFAULT.size) % 4]).replace("{n}", n)
 }
 
 object Quotes {

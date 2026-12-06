@@ -71,7 +71,7 @@ class MainActivity : GlassActivity() {
 
     private fun persist() {
         p.edit().putInt("h", hh).putInt("m", mm).putBoolean("on", sw.isChecked).apply()
-        val t = Sched.set(this); refresh()
+        val t = LegacySched.set(this); refresh()
         val left = t - System.currentTimeMillis()
         Toast.makeText(this, if (t < 0) "Будильник выключен" else "Сигнал через ${left / 3600000} ч ${left / 60000 % 60} мин", Toast.LENGTH_SHORT).show()
     }

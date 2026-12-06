@@ -52,7 +52,7 @@ class AlarmService : Service() {
         thread { weather = Weather.fetch(p) }
         mainAt = i?.getLongExtra("main", 0L) ?: 0L
         val now = System.currentTimeMillis()
-        Sched.set(this, maxOf(mainAt, now) + 60000) // завтрашний будильник ставим сразу, на случай если телефон умрёт
+        LegacySched.set(this, maxOf(mainAt, now) + 60000) // завтрашний будильник ставим сразу, на случай если телефон умрёт
         if (mainAt - now > 2000) startSoft(now) else startAlarm()
         return START_STICKY
     }
