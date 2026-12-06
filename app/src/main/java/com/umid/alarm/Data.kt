@@ -1,14 +1,40 @@
 package com.umid.alarm
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.location.LocationManager
 import org.json.JSONObject
 import java.net.URL
+import java.util.Calendar
 import kotlin.random.Random
 
+object Sched {
+    /** Ставит будильник на ближайшее время после `after`. Срабатывает в начале «мягкой» фазы. Возвращает время сигнала или -1. */
+    fun set(c: Context, after: Long = System.currentTimeMillis()): Long {
+        val p = c.getSharedPreferences("a", 0)
+        val am = c.getSystemService(AlarmManager::class.java)
+        val fl = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val base = Intent(c, AlarmReceiver::class.java).setAction("RING")
+        if (!p.getBoolean("on", false)) { am.cancel(PendingIntent.getBroadcast(c, 1, base, fl)); return -1 }
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, p.getInt("h", 7)); set(Calendar.MINUTE, p.getInt("m", 0))
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            while (timeInMillis <= after) add(Calendar.DAY_OF_YEAR, 1)
+        }
+        val main = cal.timeInMillis
+        val trigger = maxOf(main - p.getInt("soft", 10) * 60000L, System.currentTimeMillis() + 1500)
+        val pi = PendingIntent.getBroadcast(c, 1, base.putExtra("main", main), fl)
+        val show = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java), fl)
+        am.setAlarmClock(AlarmManager.AlarmClockInfo(trigger, show), pi)
+        return main
+    }
+}
+
 object Phrases {
-    val DEFAULT = listOf(
+    private val L = listOf(
         "{n}, у тебя вообще есть планы сегодня подняться? Город сам себя не спасёт.",
         "{n}, подъём. Каждая минута в кровати отбирается у твоих целей.",
         "Ноги на пол. Прямо сейчас. Не через минуту.",
@@ -20,37 +46,18 @@ object Phrases {
         "{n}, я могу так до вечера. А ты?",
         "Хватит. Вставай. Сейчас же."
     )
-
-    /** Фразы будильника: свои (по строке) или стандартные. {n} в тексте заменяется на имя. */
-    fun raw(a: Alarm): List<String> {
-        val custom = a.nags.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        return if (custom.isEmpty()) DEFAULT else custom
-    }
-
-    /** Какую по счёту фразу брать на i-м подколе: сначала по порядку, потом крутим четыре последние. */
-    fun slot(i: Int, n: Int): Int = when {
-        n <= 0 -> 0
-        i < n -> i
-        n >= 4 -> n - 4 + (i - n) % 4
-        else -> i % n
-    }
+    fun get(i: Int, n: String) = (if (i < L.size) L[i] else L[L.size - 4 + (i - L.size) % 4]).replace("{n}", n)
 }
 
 object Quotes {
-    /** Пара (цитата, автор). Никогда не бросает исключений: при проблемах с файлом вернёт пустые строки. */
     fun random(c: Context): Pair<String, String> {
-        try {
-            val l = c.assets.open("quotes.txt").bufferedReader().use { it.readLines() }.filter { "|" in it }
-            if (l.isEmpty()) return "" to ""
-            val p = c.getSharedPreferences("a", 0)
-            var i: Int
-            do { i = Random.nextInt(l.size) } while (l.size > 1 && i == p.getInt("lastq", -1))
-            p.edit().putInt("lastq", i).apply()
-            val (t, a) = l[i].split("|", limit = 2)
-            return t.trim() to a.trim()
-        } catch (e: Exception) {
-            return "" to ""
-        }
+        val l = c.assets.open("quotes.txt").bufferedReader().readLines().filter { "|" in it }
+        val p = c.getSharedPreferences("a", 0)
+        var i: Int
+        do { i = Random.nextInt(l.size) } while (l.size > 1 && i == p.getInt("lastq", -1))
+        p.edit().putInt("lastq", i).apply()
+        val (t, a) = l[i].split("|", limit = 2)
+        return t.trim() to a.trim()
     }
 }
 
@@ -75,10 +82,10 @@ object Weather {
     fun fetch(p: SharedPreferences): String {
         if (!p.contains("lat")) return "Погоду определить не удалось: открой приложение и разреши геолокацию."
         return try {
-            val u = "https://api.open-meteo.com/v1/forecast?latitude=${"%.4f".format(java.util.Locale.US, p.getFloat("lat", 0f))}&longitude=${"%.4f".format(java.util.Locale.US, p.getFloat("lon", 0f))}" +
+            val u = "https://api.open-meteo.com/v1/forecast?latitude=${p.getFloat("lat", 0f)}&longitude=${p.getFloat("lon", 0f)}" +
                 "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1"
             val con = URL(u).openConnection().apply { connectTimeout = 8000; readTimeout = 8000 }
-            val j = JSONObject(con.getInputStream().bufferedReader().use { it.readText() })
+            val j = JSONObject(con.getInputStream().bufferedReader().readText())
             val cur = j.getJSONObject("current"); val d = j.getJSONObject("daily")
             val now = Math.round(cur.getDouble("temperature_2m"))
             val mx = Math.round(d.getJSONArray("temperature_2m_max").getDouble(0))
