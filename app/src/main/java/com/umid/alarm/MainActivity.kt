@@ -86,7 +86,7 @@ class MainActivity : GlassActivity() {
 
     private fun refreshNext() {
         val now = System.currentTimeMillis()
-        val n = Store.load(this).filter { it.on }.map { Sched.next(it, now) }.filter { it > 0 }.minOrNull()
+        val n = Sched.next(this)?.second
         if (n == null) { nextTime.text = "—:—"; nextSub.text = "Нет активных будильников"; return }
         val c = Calendar.getInstance().apply { timeInMillis = n }
         nextTime.text = "%02d:%02d".format(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))

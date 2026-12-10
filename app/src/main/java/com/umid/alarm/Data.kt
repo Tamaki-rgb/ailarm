@@ -19,7 +19,9 @@ import kotlin.random.Random
 data class Alarm(
     var id: Int, var h: Int = 7, var m: Int = 0, var on: Boolean = true, var days: Int = 127,
     var label: String = "", var soft: String = "soft_dawn", var sound: String = "alarm_bells"
-)
+) {
+    fun time(): String = "%02d:%02d".format(h, m)
+}
 
 fun daysText(m: Int) = when (m) {
     0 -> "Один раз"; 127 -> "Каждый день"; 31 -> "Будни"; 96 -> "Выходные"
@@ -28,6 +30,9 @@ fun daysText(m: Int) = when (m) {
 
 object Store {
     private fun p(c: Context) = c.getSharedPreferences("a", 0)
+
+    fun master(c: Context): Boolean = p(c).getBoolean("master", true)
+    fun setMaster(c: Context, enabled: Boolean) { p(c).edit().putBoolean("master", enabled).apply() }
 
     fun load(c: Context): MutableList<Alarm> {
         val s = p(c).getString("alarms", null)
@@ -93,6 +98,16 @@ object Sched {
         return -1
     }
 
+    fun next(c: Context): Pair<Alarm, Long>? {
+        if (!Store.master(c)) return null
+        val now = System.currentTimeMillis()
+        return Store.load(c).asSequence()
+            .filter { it.on }
+            .map { it to next(it, now) }
+            .filter { it.second > 0 }
+            .minByOrNull { it.second }
+    }
+
     private fun pi(c: Context, a: Alarm, main: Long = 0L) = PendingIntent.getBroadcast(
         c, a.id, Intent(c, AlarmReceiver::class.java).setAction("RING").putExtra("id", a.id).putExtra("main", main),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -101,7 +116,7 @@ object Sched {
 
     /** Ставит один будильник. Срабатывает в начале «мягкой» фазы. Возвращает время сигнала или -1. */
     fun set(c: Context, a: Alarm, after: Long = System.currentTimeMillis()): Long {
-        val main = if (a.on) next(a, after) else -1
+        val main = if (a.on && Store.master(c)) next(a, after) else -1
         if (main < 0) { cancel(c, a); return -1 }
         val soft = c.getSharedPreferences("a", 0).getInt("soft", 10)
         val trigger = maxOf(main - soft * 60000L, System.currentTimeMillis() + 1500)
@@ -111,10 +126,11 @@ object Sched {
     }
 
     fun setAll(c: Context) = Store.load(c).forEach { set(c, it) }
+    fun update(c: Context) = setAll(c)
 }
 
 object Phrases {
-    private val L = listOf(
+    val DEFAULT = listOf(
         "{n}, у тебя вообще есть планы сегодня подняться? Город сам себя не спасёт.",
         "{n}, подъём. Каждая минута в кровати отбирается у твоих целей.",
         "Ноги на пол. Прямо сейчас. Не через минуту.",
@@ -126,7 +142,7 @@ object Phrases {
         "{n}, я могу так до вечера. А ты?",
         "Хватит. Вставай. Сейчас же."
     )
-    fun get(i: Int, n: String) = (if (i < L.size) L[i] else L[L.size - 4 + (i - L.size) % 4]).replace("{n}", n)
+    fun get(i: Int, n: String) = (if (i < DEFAULT.size) DEFAULT[i] else DEFAULT[DEFAULT.size - 4 + (i - DEFAULT.size) % 4]).replace("{n}", n)
 }
 
 object Quotes {

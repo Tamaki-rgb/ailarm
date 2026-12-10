@@ -13,7 +13,7 @@ import android.widget.*
 
 class EditActivity : Activity() {
     private lateinit var ui: Ui
-    private lateinit var a: Alarm
+    private lateinit var a: LegacyAlarm
     private var save = false // новый будильник сохраняется только после «Сохранить» (или Тест / Подколы)
     private lateinit var timeTv: TextView
     private lateinit var label: EditText
@@ -40,8 +40,8 @@ class EditActivity : Activity() {
 
     private fun persist() {
         collect()
-        Store.upsert(this, a)
-        Sched.update(this)
+        LegacyStore.upsert(this, a)
+        LegacySched.update(this)
     }
 
     private fun styleDays() {
@@ -64,8 +64,8 @@ class EditActivity : Activity() {
         stopPreview()
         try {
             val m: MediaPlayer? = when {
-                i in Store.TRACKS.indices -> MediaPlayer.create(this, Store.TRACKS[i].main)
-                i == Store.FILE && a.melodyUri.isNotBlank() -> {
+                i in LegacyStore.TRACKS.indices -> MediaPlayer.create(this, LegacyStore.TRACKS[i].main)
+                i == LegacyStore.FILE && a.melodyUri.isNotBlank() -> {
                     val x = MediaPlayer()
                     x.setDataSource(this, Uri.parse(a.melodyUri)); x.prepare(); x
                 }
@@ -105,7 +105,7 @@ class EditActivity : Activity() {
         try { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) { }
         a.melodyUri = u.toString()
         a.melodyName = queryName(u)
-        a.melody = Store.FILE
+        a.melody = LegacyStore.FILE
         styleMelody()
         fileTv.text = fileText()
     }
@@ -113,8 +113,8 @@ class EditActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         ui = Ui(this)
-        val existing = Store.get(this, intent.getLongExtra("id", -1L))
-        a = existing ?: Alarm()
+        val existing = LegacyStore.get(this, intent.getLongExtra("id", -1L))
+        a = existing ?: LegacyAlarm()
         save = existing != null
 
         timeTv = ui.thin(a.time(), 76f)
@@ -128,7 +128,7 @@ class EditActivity : Activity() {
         val dayRow = LinearLayout(this)
         dayRow.orientation = LinearLayout.HORIZONTAL
         for (i in 0..6) {
-            val t = ui.chip(Store.DAYS[i], false, true) { }
+            val t = ui.chip(LegacyStore.DAYS[i], false, true) { }
             t.setOnClickListener { a.days = a.days xor (1 shl i); styleDays() }
             dayChips.add(t); dayRow.addView(t)
         }
@@ -145,7 +145,7 @@ class EditActivity : Activity() {
         // мелодии: выбор + прослушивание
         val melodyBox = LinearLayout(this)
         melodyBox.orientation = LinearLayout.VERTICAL
-        val titles = Store.TRACKS.map { it.title } + listOf("Системный рингтон", "Свой файл с телефона")
+        val titles = LegacyStore.TRACKS.map { it.title } + listOf("Системный рингтон", "Свой файл с телефона")
         for (i in titles.indices) {
             val name = ui.chip(titles[i], false, true) { }
             name.gravity = Gravity.CENTER_VERTICAL or Gravity.START
@@ -160,7 +160,7 @@ class EditActivity : Activity() {
             rp.topMargin = ui.dp(6)
             row.layoutParams = rp
             row.addView(name)
-            if (i != Store.RINGTONE) {
+            if (i != LegacyStore.RINGTONE) {
                 val play = ui.chip("▶", false, false) { playPreview(i) }
                 play.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
                 row.addView(play)
@@ -211,8 +211,8 @@ class EditActivity : Activity() {
                 AlertDialog.Builder(this).setMessage("Удалить этот будильник?")
                     .setPositiveButton("Удалить") { _, _ ->
                         save = false
-                        Store.delete(this, a.id)
-                        Sched.update(this)
+                        LegacyStore.delete(this, a.id)
+                        LegacySched.update(this)
                         finish()
                     }
                     .setNegativeButton("Отмена", null).show()
@@ -224,7 +224,7 @@ class EditActivity : Activity() {
     override fun onResume() {
         super.onResume()
         // фразы могли поменяться на экране «Свои фразы»
-        Store.get(this, a.id)?.let { a.nags = it.nags }
+        LegacyStore.get(this, a.id)?.let { a.nags = it.nags }
     }
 
     override fun onPause() {

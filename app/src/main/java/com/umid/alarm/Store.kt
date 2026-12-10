@@ -13,7 +13,7 @@ import java.util.Calendar
 class Track(val title: String, val soft: Int, val main: Int)
 
 /** Один будильник со всеми своими настройками. days — битовая маска: Пн=1, Вт=2 ... Вс=64; 0 = один раз. */
-data class Alarm(
+data class LegacyAlarm(
     var id: Long = System.currentTimeMillis(),
     var h: Int = 7, var m: Int = 0,
     var days: Int = 31,
@@ -22,7 +22,7 @@ data class Alarm(
     var goals: String = "",
     var soft: Int = 10, var esc: Int = 2,
     var snoozeMin: Int = 5, var snoozeMax: Int = 2,
-    var melody: Int = 0,            // 0..4 встроенные (Store.TRACKS), 5 системный рингтон, 6 свой файл
+    var melody: Int = 0,            // 0..4 встроенные (LegacyStore.TRACKS), 5 системный рингтон, 6 свой файл
     var melodyUri: String = "", var melodyName: String = "",
     var nags: String = ""           // свои подколы, по строке; пусто = стандартные
 ) {
@@ -38,11 +38,11 @@ data class Alarm(
         127 -> "Каждый день"
         31 -> "Будни"
         96 -> "Выходные"
-        else -> Store.DAYS.filterIndexed { i, _ -> ((days shr i) and 1) == 1 }.joinToString(" ")
+        else -> LegacyStore.DAYS.filterIndexed { i, _ -> ((days shr i) and 1) == 1 }.joinToString(" ")
     }
 
     companion object {
-        fun fromJson(o: JSONObject) = Alarm(
+        fun fromJson(o: JSONObject) = LegacyAlarm(
             id = o.optLong("id", System.currentTimeMillis()),
             h = o.optInt("h", 7).coerceIn(0, 23), m = o.optInt("m", 0).coerceIn(0, 59),
             days = o.optInt("days", 127) and 127, on = o.optBoolean("on", true),
@@ -55,7 +55,7 @@ data class Alarm(
     }
 }
 
-object Store {
+object LegacyStore {
     val DAYS = arrayOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
     const val RINGTONE = 5
     const val FILE = 6
@@ -72,13 +72,13 @@ object Store {
     fun master(c: Context): Boolean = prefs(c).getBoolean("master", true)
     fun setMaster(c: Context, v: Boolean) { prefs(c).edit().putBoolean("master", v).apply() }
 
-    fun load(c: Context): MutableList<Alarm> {
+    fun load(c: Context): MutableList<LegacyAlarm> {
         val p = prefs(c)
         val s = p.getString("alarms", null)
         if (s == null) {
             if (!p.contains("h")) return mutableListOf()
             // миграция со старой версии, где был один будильник
-            val a = Alarm(
+            val a = LegacyAlarm(
                 h = p.getInt("h", 7), m = p.getInt("m", 0), days = 127, on = p.getBoolean("on", true),
                 goals = p.getString("goals", "") ?: "", soft = p.getInt("soft", 10).coerceIn(0, 60), esc = p.getInt("esc", 2).coerceIn(1, 30)
             )
@@ -88,23 +88,23 @@ object Store {
         }
         return try {
             val arr = JSONArray(s)
-            val out = ArrayList<Alarm>()
-            for (i in 0 until arr.length()) out.add(Alarm.fromJson(arr.getJSONObject(i)))
+            val out = ArrayList<LegacyAlarm>()
+            for (i in 0 until arr.length()) out.add(LegacyAlarm.fromJson(arr.getJSONObject(i)))
             out
         } catch (e: Exception) {
             mutableListOf()
         }
     }
 
-    fun save(c: Context, l: List<Alarm>) {
+    fun save(c: Context, l: List<LegacyAlarm>) {
         val arr = JSONArray()
         for (a in l) arr.put(a.toJson())
         prefs(c).edit().putString("alarms", arr.toString()).commit()
     }
 
-    fun get(c: Context, id: Long): Alarm? = load(c).firstOrNull { it.id == id }
+    fun get(c: Context, id: Long): LegacyAlarm? = load(c).firstOrNull { it.id == id }
 
-    fun upsert(c: Context, a: Alarm) {
+    fun upsert(c: Context, a: LegacyAlarm) {
         val l = load(c)
         val i = l.indexOfFirst { it.id == a.id }
         if (i >= 0) l[i] = a else l.add(a)
@@ -120,11 +120,11 @@ object Store {
     fun recFile(c: Context, id: Long, k: Int) = File(recDir(c), "${id}_$k.m4a")
 }
 
-object Sched {
+object LegacySched {
     private fun dayIdx(cal: Calendar) = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7 // Пн=0 ... Вс=6
 
     /** Ближайшее время сигнала строго позже `now` и позже уже отработавшего `done`; -1 если нет. */
-    fun nextMain(a: Alarm, now: Long, done: Long): Long {
+    fun nextMain(a: LegacyAlarm, now: Long, done: Long): Long {
         val lim = maxOf(now, done)
         val cal = Calendar.getInstance()
         cal.set(Calendar.HOUR_OF_DAY, a.h); cal.set(Calendar.MINUTE, a.m)
@@ -137,12 +137,12 @@ object Sched {
         return -1L
     }
 
-    private fun cands(c: Context): List<Pair<Alarm, Long>> {
-        if (!Store.master(c)) return emptyList()
-        val p = Store.prefs(c)
+    private fun cands(c: Context): List<Pair<LegacyAlarm, Long>> {
+        if (!LegacyStore.master(c)) return emptyList()
+        val p = LegacyStore.prefs(c)
         val now = System.currentTimeMillis()
-        val out = ArrayList<Pair<Alarm, Long>>()
-        for (a in Store.load(c)) {
+        val out = ArrayList<Pair<LegacyAlarm, Long>>()
+        for (a in LegacyStore.load(c)) {
             if (!a.on) continue
             val d = p.getLong("done_${a.id}", 0L)
             val main = nextMain(a, now, if (d <= now + 3 * 3600_000L) d else 0L)
@@ -152,7 +152,7 @@ object Sched {
     }
 
     /** Ближайший включённый будильник и время его основного сигнала. */
-    fun next(c: Context): Pair<Alarm, Long>? = cands(c).minByOrNull { it.second }
+    fun next(c: Context): Pair<LegacyAlarm, Long>? = cands(c).minByOrNull { it.second }
 
     /** Перепоставляет системный будильник на ближайший сигнал (с учётом «мягкой» фазы). */
     fun update(c: Context) {

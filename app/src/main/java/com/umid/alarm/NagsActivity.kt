@@ -12,7 +12,7 @@ import android.widget.*
 /** Свои фразы-подколы и их запись голосом: если запись есть, будильник играет её вместо синтезатора. */
 class NagsActivity : Activity() {
     private lateinit var ui: Ui
-    private lateinit var a: Alarm
+    private lateinit var a: LegacyAlarm
     private lateinit var phrases: EditText
     private lateinit var rows: LinearLayout
     private var rec: MediaRecorder? = null
@@ -27,9 +27,9 @@ class NagsActivity : Activity() {
     private fun persist() {
         val t = lines().joinToString("\n")
         a.nags = if (t == defaultText) "" else t // пусто = стандартные
-        val cur = Store.get(this, a.id) ?: return
+        val cur = LegacyStore.get(this, a.id) ?: return
         cur.nags = a.nags
-        Store.upsert(this, cur)
+        LegacyStore.upsert(this, cur)
     }
 
     @Suppress("DEPRECATION")
@@ -43,14 +43,14 @@ class NagsActivity : Activity() {
     private fun startRec(k: Int) {
         stopPlay(); stopRec()
         try {
-            Store.recDir(this).mkdirs()
+            LegacyStore.recDir(this).mkdirs()
             val r = newRecorder()
             r.setAudioSource(MediaRecorder.AudioSource.MIC)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             r.setAudioEncodingBitRate(96000)
             r.setAudioSamplingRate(44100)
-            r.setOutputFile(Store.recFile(this, a.id, k).path)
+            r.setOutputFile(LegacyStore.recFile(this, a.id, k).path)
             r.prepare()
             r.start()
             rec = r; recIdx = k
@@ -65,7 +65,7 @@ class NagsActivity : Activity() {
     private fun stopRec() {
         val r = rec ?: return
         val k = recIdx
-        try { r.stop() } catch (e: Exception) { Store.recFile(this, a.id, k).delete() } // слишком короткая запись
+        try { r.stop() } catch (e: Exception) { LegacyStore.recFile(this, a.id, k).delete() } // слишком короткая запись
         try { r.release() } catch (e: Exception) { }
         rec = null; recIdx = -1
         buildRows()
@@ -73,7 +73,7 @@ class NagsActivity : Activity() {
 
     private fun playRec(k: Int) {
         stopPlay()
-        val f = Store.recFile(this, a.id, k)
+        val f = LegacyStore.recFile(this, a.id, k)
         if (!f.exists()) return
         try {
             val m = MediaPlayer()
@@ -99,14 +99,14 @@ class NagsActivity : Activity() {
 
     private fun buildRows() {
         rows.removeAllViews()
-        val name = Store.name(this)
+        val name = LegacyStore.name(this)
         val l = lines()
         if (l.isEmpty()) {
             rows.addView(ui.tv("Добавь хотя бы одну фразу выше.", 14f, 160))
             return
         }
         l.forEachIndexed { k, text ->
-            val has = Store.recFile(this, a.id, k).exists()
+            val has = LegacyStore.recFile(this, a.id, k).exists()
             val title = ui.tv("${k + 1}. " + text.replace("{n}", name), 14f, 220)
             val status = ui.tv(if (recIdx == k) "● идёт запись…" else if (has) "✓ записано твоим голосом" else "читает синтезатор", 12f, 150)
             val bar = LinearLayout(this)
@@ -114,7 +114,7 @@ class NagsActivity : Activity() {
             bar.addView(ui.chip(if (recIdx == k) "■ Стоп" else "● Запись", recIdx == k, true) { toggleRec(k) })
             if (has) {
                 bar.addView(ui.chip("▶ Слушать", false, true) { playRec(k) })
-                bar.addView(ui.chip("✕", false, true) { Store.recFile(this, a.id, k).delete(); buildRows() })
+                bar.addView(ui.chip("✕", false, true) { LegacyStore.recFile(this, a.id, k).delete(); buildRows() })
             }
             val box = LinearLayout(this)
             box.orientation = LinearLayout.VERTICAL
@@ -127,7 +127,7 @@ class NagsActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         ui = Ui(this)
-        val found = Store.get(this, intent.getLongExtra("id", -1L))
+        val found = LegacyStore.get(this, intent.getLongExtra("id", -1L))
         if (found == null) { finish(); return }
         a = found
         phrases = ui.et(if (a.nags.isBlank()) defaultText else a.nags, multi = true)
