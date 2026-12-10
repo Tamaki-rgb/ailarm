@@ -1,6 +1,5 @@
 package com.umid.alarm
 
-import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
@@ -8,37 +7,28 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.*
+import java.util.Calendar
 
 class MainActivity : GlassActivity() {
     private lateinit var p: SharedPreferences
-    private lateinit var timeTv: TextView
-    private lateinit var sub: TextView
-    private lateinit var sw: Switch
+    private lateinit var nextTime: TextView
+    private lateinit var nextSub: TextView
+    private lateinit var alarmsBox: LinearLayout
     private lateinit var list: LinearLayout
     private lateinit var gf: EditText
     private val goals = ArrayList<String>()
-    private var hh = 7
-    private var mm = 0
+
+    private fun thin(s: String, size: Float, a: Int) = tv(s, size, a).apply { typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL) }
+    private fun edit(id: Int) = startActivity(Intent(this, AlarmEditActivity::class.java).putExtra("id", id))
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        p = getSharedPreferences("a", 0); hh = p.getInt("h", 7); mm = p.getInt("m", 0)
+        p = getSharedPreferences("a", 0)
         goals.addAll(p.getString("goals", "")!!.lines().map { it.trim() }.filter { it.isNotEmpty() })
 
-        timeTv = tv("", 80f, 255).apply {
-            typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL); gravity = Gravity.CENTER
-            setOnClickListener {
-                TimePickerDialog(this@MainActivity, { _, a, c ->
-                    hh = a; mm = c
-                    val was = sw.isChecked
-                    sw.isChecked = true          // выбрал время — значит, будильник нужен
-                    if (was) persist()           // (если переключился сам — сработает слушатель)
-                }, hh, mm, true).show()
-            }
-        }
-        sub = tv("", 14f, 150).apply { gravity = Gravity.CENTER }
-        sw = Switch(this).apply { text = "Будильник включён"; setTextColor(Color.WHITE); isChecked = p.getBoolean("on", false) }
-        sw.setOnCheckedChangeListener { _, _ -> persist() }
+        nextTime = thin("", 72f, 255).apply { gravity = Gravity.CENTER }
+        nextSub = tv("", 14f, 150).apply { gravity = Gravity.CENTER }
+        alarmsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         val head = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -60,44 +50,65 @@ class MainActivity : GlassActivity() {
         }
 
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(56), dp(20), dp(40)) }
-        col.addView(head); col.addView(timeTv); col.addView(sub)
-        col.addView(card(sw))
+        col.addView(head); col.addView(nextTime); col.addView(nextSub)
+        col.addView(alarmsBox)
+        col.addView(btn("＋ Добавить будильник", 1) { edit(-1) }.apply { layoutParams = LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(14) } })
         col.addView(card(tv("Цели на день", 17f, 255).apply { setPadding(0, 0, 0, dp(10)) }, list, addRow))
         setContentView(page(col))
 
-        render(); refresh()
+        renderGoals()
         requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS, android.Manifest.permission.ACCESS_COARSE_LOCATION), 1)
     }
 
-    private fun persist() {
-        p.edit().putInt("h", hh).putInt("m", mm).putBoolean("on", sw.isChecked).apply()
-        val t = LegacySched.set(this); refresh()
-        val left = t - System.currentTimeMillis()
-        Toast.makeText(this, if (t < 0) "Будильник выключен" else "Сигнал через ${left / 3600000} ч ${left / 60000 % 60} мин", Toast.LENGTH_SHORT).show()
+    private fun renderAlarms() {
+        val all = Store.load(this).sortedBy { it.h * 60 + it.m }
+        alarmsBox.removeAllViews()
+        if (all.isEmpty()) alarmsBox.addView(card(tv("Будильников пока нет", 16f, 220), tv("Нажми «Добавить будильник» ниже.", 13f, 130)))
+        all.forEach { a ->
+            val sw = Switch(this).apply { isChecked = a.on }
+            sw.setOnCheckedChangeListener { _, c ->
+                a.on = c; Store.update(this, a); val t = Sched.set(this, a); refreshNext()
+                val left = t - System.currentTimeMillis()
+                Toast.makeText(this, if (t < 0) "Будильник выключен" else "Сигнал через ${left / 3600000} ч ${left / 60000 % 60} мин", Toast.LENGTH_SHORT).show()
+                renderAlarms()
+            }
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                addView(thin("%02d:%02d".format(a.h, a.m), 40f, if (a.on) 255 else 110))
+                addView(tv(listOf(a.label, daysText(a.days)).filter { it.isNotBlank() }.joinToString(" · "), 13f, if (a.on) 170 else 100))
+                addView(tv("♪ " + Sounds.title(a.soft) + " → " + Sounds.title(a.sound), 12f, 100))
+            }
+            val c = card(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(info); addView(sw) })
+            c.setOnClickListener { edit(a.id) }
+            alarmsBox.addView(c)
+        }
     }
 
-    private fun refresh() {
-        timeTv.text = "%02d:%02d".format(hh, mm)
-        val s = p.getInt("soft", 10); val st = (hh * 60 + mm - s + 1440) % 1440
-        sub.text = if (!sw.isChecked) "Выключен" else if (s == 0) "Сигнал в %02d:%02d".format(hh, mm)
-        else "Мелодия с %02d:%02d · сигнал в %02d:%02d".format(st / 60, st % 60, hh, mm)
+    private fun refreshNext() {
+        val now = System.currentTimeMillis()
+        val n = Store.load(this).filter { it.on }.map { Sched.next(it, now) }.filter { it > 0 }.minOrNull()
+        if (n == null) { nextTime.text = "—:—"; nextSub.text = "Нет активных будильников"; return }
+        val c = Calendar.getInstance().apply { timeInMillis = n }
+        nextTime.text = "%02d:%02d".format(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))
+        val left = n - now
+        nextSub.text = "Ближайший сработает через ${left / 3600000} ч ${left / 60000 % 60} мин"
     }
 
     private fun addGoal(s: String) {
         val g = s.trim(); if (g.isEmpty()) return
-        goals.add(g); gf.setText(""); saveGoals(); render()
+        goals.add(g); gf.setText(""); saveGoals(); renderGoals()
     }
 
     private fun saveGoals() { p.edit().putString("goals", goals.joinToString("\n")).apply() }
 
-    private fun render() {
+    private fun renderGoals() {
         list.removeAllViews()
         if (goals.isEmpty()) list.addView(tv("Пока пусто. Добавь цель, утром я её озвучу.", 14f, 130).apply { setPadding(0, dp(2), 0, dp(10)) })
         goals.forEachIndexed { i, g ->
             val del = TextView(this).apply {
                 text = "✕"; textSize = 15f; setTextColor(Color.parseColor("#FF6B81")); gravity = Gravity.CENTER
                 background = box(0x33FF4D6D, 12, 0x66FF4D6D); layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-                setOnClickListener { goals.removeAt(i); saveGoals(); render() }
+                setOnClickListener { goals.removeAt(i); saveGoals(); renderGoals() }
             }
             list.addView(LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL; background = box(0x12FFFFFF, 14); setPadding(dp(14), dp(6), dp(6), dp(6))
@@ -107,6 +118,6 @@ class MainActivity : GlassActivity() {
         }
     }
 
-    override fun onResume() { super.onResume(); Loc.cache(this); if (::sub.isInitialized) refresh() }
+    override fun onResume() { super.onResume(); Loc.cache(this); renderAlarms(); refreshNext() }
     override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) { super.onRequestPermissionsResult(r, p, g); Loc.cache(this) }
 }

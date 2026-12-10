@@ -29,6 +29,8 @@ class AlarmService : Service() {
     private var mainAt = 0L
     private var softAt = 0L
     @Volatile private var weather = ""
+    private var softKey = "soft_dawn"
+    private var soundKey = "alarm_bells"
     private val esc: Int get() = p.getInt("esc", 2).coerceAtLeast(1)
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -50,9 +52,16 @@ class AlarmService : Service() {
             .apply { acquire(60 * 60 * 1000L) }
         initTts()
         thread { weather = Weather.fetch(p) }
+        val id = i?.getIntExtra("id", -1) ?: -1
+        val a = Store.load(this).find { it.id == id } ?: Alarm(-1)
+        softKey = i?.getStringExtra("soft") ?: a.soft
+        soundKey = i?.getStringExtra("sound") ?: a.sound
         mainAt = i?.getLongExtra("main", 0L) ?: 0L
         val now = System.currentTimeMillis()
-        LegacySched.set(this, maxOf(mainAt, now) + 60000) // завтрашний будильник ставим сразу, на случай если телефон умрёт
+        if (a.id >= 0 && i?.getBooleanExtra("test", false) != true) {
+            if (a.days == 0) { a.on = false; Store.update(this, a) } // разовый — выключаем
+            Sched.set(this, a, maxOf(mainAt, now) + 60000)          // следующий раз ставим сразу, на случай если телефон умрёт
+        }
         if (mainAt - now > 2000) startSoft(now) else startAlarm()
         return START_STICKY
     }
@@ -79,14 +88,14 @@ class AlarmService : Service() {
     }
 
     private fun startSoft(now: Long) {
-        softAt = now; volume(0.6f); mp = play(R.raw.soft, 0.03f)
+        softAt = now; volume(0.6f); mp = Sounds.player(this, softKey, 0.03f)
         h.post(ramp)
         h.postDelayed({ startAlarm() }, mainAt - now)
     }
 
     private fun startAlarm() {
         ringing = true; h.removeCallbacks(ramp)
-        mp?.release(); volume(1f); mp = play(R.raw.alarm, 1f)
+        mp?.release(); volume(1f); mp = Sounds.player(this, soundKey, 1f)
         h.postDelayed(nag, esc * 60000L)
     }
 

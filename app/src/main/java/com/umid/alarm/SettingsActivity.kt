@@ -33,7 +33,7 @@ class SettingsActivity : GlassActivity() {
             lbl("Как к тебе обращаться"),
             field(p.getString("name", "Умид")!!, "Имя") { p.edit().putString("name", it.trim().ifBlank { "Умид" }).apply() },
             lbl("Мягкая мелодия за сколько минут до сигнала (0 — без неё)"),
-            stepper(p.getInt("soft", 10), 0, 30, "мин") { p.edit().putInt("soft", it).apply(); LegacySched.set(this) },
+            stepper(p.getInt("soft", 10), 0, 30, "мин") { p.edit().putInt("soft", it).apply(); Sched.setAll(this) },
             lbl("Подколы голосом каждые"),
             stepper(p.getInt("esc", 2), 1, 10, "мин") { p.edit().putInt("esc", it).apply() }
         )
@@ -43,7 +43,7 @@ class SettingsActivity : GlassActivity() {
             tv("Голос берётся из настроек телефона. Выбери самый приятный и скачай его заранее.", 13f, 150).apply { setPadding(0, dp(6), 0, 0) },
             btn("Выбрать голос") { open(Intent("com.android.settings.TTS_SETTINGS")) },
             btn("Тест: мелодия 20 секунд, затем сигнал", 1) {
-                startForegroundService(Intent(this, AlarmService::class.java).putExtra("main", System.currentTimeMillis() + 20000))
+                startForegroundService(Intent(this, AlarmService::class.java).putExtra("main", System.currentTimeMillis() + 20000).putExtra("test", true))
             }
         )
 

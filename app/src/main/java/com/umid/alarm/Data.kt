@@ -6,35 +6,115 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URL
 import java.util.Calendar
 import kotlin.random.Random
 
-object LegacySched {
-    /** Ставит будильник на ближайшее время после `after`. Срабатывает в начале «мягкой» фазы. Возвращает время сигнала или -1. */
-    fun set(c: Context, after: Long = System.currentTimeMillis()): Long {
-        val p = c.getSharedPreferences("a", 0)
-        val am = c.getSystemService(AlarmManager::class.java)
-        val fl = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val base = Intent(c, AlarmReceiver::class.java).setAction("RING")
-        if (!p.getBoolean("on", false)) { am.cancel(PendingIntent.getBroadcast(c, 1, base, fl)); return -1 }
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, p.getInt("h", 7)); set(Calendar.MINUTE, p.getInt("m", 0))
-            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            while (timeInMillis <= after) add(Calendar.DAY_OF_YEAR, 1)
+/** days: битовая маска Пн=1 ... Вс=64; 0 — один раз. */
+data class Alarm(
+    var id: Int, var h: Int = 7, var m: Int = 0, var on: Boolean = true, var days: Int = 127,
+    var label: String = "", var soft: String = "soft_dawn", var sound: String = "alarm_bells"
+)
+
+fun daysText(m: Int) = when (m) {
+    0 -> "Один раз"; 127 -> "Каждый день"; 31 -> "Будни"; 96 -> "Выходные"
+    else -> listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс").filterIndexed { i, _ -> ((m shr i) and 1) == 1 }.joinToString(" ")
+}
+
+object Store {
+    private fun p(c: Context) = c.getSharedPreferences("a", 0)
+
+    fun load(c: Context): MutableList<Alarm> {
+        val s = p(c).getString("alarms", null)
+        if (s == null) { // миграция со старой версии с одним будильником
+            val l = if (p(c).contains("h")) mutableListOf(Alarm(1, p(c).getInt("h", 7), p(c).getInt("m", 0), p(c).getBoolean("on", false))) else mutableListOf()
+            save(c, l); return l
         }
-        val main = cal.timeInMillis
-        val trigger = maxOf(main - p.getInt("soft", 10) * 60000L, System.currentTimeMillis() + 1500)
-        val pi = PendingIntent.getBroadcast(c, 1, base.putExtra("main", main), fl)
-        val show = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java), fl)
-        am.setAlarmClock(AlarmManager.AlarmClockInfo(trigger, show), pi)
-        return main
+        return try {
+            val a = JSONArray(s)
+            (0 until a.length()).map {
+                val o = a.getJSONObject(it)
+                Alarm(o.getInt("id"), o.getInt("h"), o.getInt("m"), o.getBoolean("on"), o.getInt("days"),
+                    o.optString("label"), o.optString("soft", "soft_dawn"), o.optString("sound", "alarm_bells"))
+            }.toMutableList()
+        } catch (e: Exception) { mutableListOf() }
+    }
+
+    fun save(c: Context, l: List<Alarm>) {
+        val a = JSONArray()
+        l.forEach { a.put(JSONObject().put("id", it.id).put("h", it.h).put("m", it.m).put("on", it.on).put("days", it.days)
+            .put("label", it.label).put("soft", it.soft).put("sound", it.sound)) }
+        p(c).edit().putString("alarms", a.toString()).apply()
+    }
+
+    fun update(c: Context, a: Alarm) { val l = load(c); val i = l.indexOfFirst { it.id == a.id }; if (i >= 0) { l[i] = a; save(c, l) } }
+    fun nextId(l: List<Alarm>) = (l.maxOfOrNull { it.id } ?: 0) + 1
+}
+
+object Sounds {
+    val soft = listOf("soft_dawn" to "Рассвет", "soft_ocean" to "Океан", "soft_musicbox" to "Музыкальная шкатулка",
+        "soft_forest" to "Лес", "soft_piano" to "Пианино")
+    val alarm = listOf("alarm_bells" to "Колокольчики", "alarm_pulse" to "Пульс", "alarm_lighthouse" to "Маяк", "alarm_synth" to "Космос")
+
+    fun title(k: String) = (soft + alarm).firstOrNull { it.first == k }?.second ?: "Свой файл"
+
+    /** key: имя ресурса или «uri:...» для файла с телефона. Возвращает уже играющий зацикленный плеер. */
+    fun player(c: Context, key: String, v: Float, usage: Int = AudioAttributes.USAGE_ALARM): MediaPlayer? {
+        val mp = MediaPlayer()
+        return try {
+            mp.setAudioAttributes(AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            if (key.startsWith("uri:")) mp.setDataSource(c, Uri.parse(key.substring(4)))
+            else c.resources.openRawResourceFd(c.resources.getIdentifier(key, "raw", c.packageName)).use {
+                mp.setDataSource(it.fileDescriptor, it.startOffset, it.length)
+            }
+            mp.isLooping = true; mp.setVolume(v, v); mp.prepare(); mp.start(); mp
+        } catch (e: Exception) {
+            mp.release(); if (key != "alarm_bells") player(c, "alarm_bells", v, usage) else null
+        }
     }
 }
 
+object Sched {
+    /** Ближайшее срабатывание сигнала строго после `after` или -1. */
+    fun next(a: Alarm, after: Long): Long {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, a.h); set(Calendar.MINUTE, a.m); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        repeat(8) {
+            val d = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7 // Пн=0
+            if (cal.timeInMillis > after && (a.days == 0 || ((a.days shr d) and 1) == 1)) return cal.timeInMillis
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return -1
+    }
+
+    private fun pi(c: Context, a: Alarm, main: Long = 0L) = PendingIntent.getBroadcast(
+        c, a.id, Intent(c, AlarmReceiver::class.java).setAction("RING").putExtra("id", a.id).putExtra("main", main),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    fun cancel(c: Context, a: Alarm) = c.getSystemService(AlarmManager::class.java).cancel(pi(c, a))
+
+    /** Ставит один будильник. Срабатывает в начале «мягкой» фазы. Возвращает время сигнала или -1. */
+    fun set(c: Context, a: Alarm, after: Long = System.currentTimeMillis()): Long {
+        val main = if (a.on) next(a, after) else -1
+        if (main < 0) { cancel(c, a); return -1 }
+        val soft = c.getSharedPreferences("a", 0).getInt("soft", 10)
+        val trigger = maxOf(main - soft * 60000L, System.currentTimeMillis() + 1500)
+        val show = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        c.getSystemService(AlarmManager::class.java).setAlarmClock(AlarmManager.AlarmClockInfo(trigger, show), pi(c, a, main))
+        return main
+    }
+
+    fun setAll(c: Context) = Store.load(c).forEach { set(c, it) }
+}
+
 object Phrases {
-    val DEFAULT = listOf(
+    private val L = listOf(
         "{n}, у тебя вообще есть планы сегодня подняться? Город сам себя не спасёт.",
         "{n}, подъём. Каждая минута в кровати отбирается у твоих целей.",
         "Ноги на пол. Прямо сейчас. Не через минуту.",
@@ -46,7 +126,7 @@ object Phrases {
         "{n}, я могу так до вечера. А ты?",
         "Хватит. Вставай. Сейчас же."
     )
-    fun get(i: Int, n: String) = (if (i < DEFAULT.size) DEFAULT[i] else DEFAULT[DEFAULT.size - 4 + (i - DEFAULT.size) % 4]).replace("{n}", n)
+    fun get(i: Int, n: String) = (if (i < L.size) L[i] else L[L.size - 4 + (i - L.size) % 4]).replace("{n}", n)
 }
 
 object Quotes {
