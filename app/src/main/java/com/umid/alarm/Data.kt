@@ -18,7 +18,8 @@ import kotlin.random.Random
 /** days: битовая маска Пн=1 ... Вс=64; 0 — один раз. */
 data class Alarm(
     var id: Int, var h: Int = 7, var m: Int = 0, var on: Boolean = true, var days: Int = 127,
-    var label: String = "", var soft: String = "soft_dawn", var sound: String = "alarm_bells"
+    var label: String = "", var soft: String = "soft_dawn", var sound: String = "alarm_bells",
+    var softMinutes: Int? = null
 ) {
     fun time(): String = "%02d:%02d".format(h, m)
 }
@@ -41,30 +42,73 @@ object Store {
             save(c, l); return l
         }
         return try {
-            val a = JSONArray(s)
-            (0 until a.length()).map {
-                val o = a.getJSONObject(it)
-                Alarm(o.getInt("id"), o.getInt("h"), o.getInt("m"), o.getBoolean("on"), o.getInt("days"),
-                    o.optString("label"), o.optString("soft", "soft_dawn"), o.optString("sound", "alarm_bells"))
+            val stored = JSONArray(s)
+            var migrated = false
+            var nextId = 1
+            val usedIds = HashSet<Int>()
+            val alarms = (0 until stored.length()).map { index ->
+                val o = stored.getJSONObject(index)
+                val oldId = o.optLong("id", 0L)
+                var id = oldId.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt() ?: 0
+                if (id == 0 || !usedIds.add(id)) {
+                    while (nextId in usedIds) nextId++
+                    id = nextId++
+                    usedIds.add(id)
+                    migrated = true
+                }
+
+                val oldSoft = o.opt("soft") as? Number
+                val oldMelody = o.has("melody") || o.has("melodyUri")
+                val legacyPair = legacyMelody(o.optInt("melody", 0), o.optString("melodyUri"))
+                if (oldSoft != null || oldMelody) migrated = true
+                Alarm(
+                    id = id,
+                    h = o.optInt("h", 7),
+                    m = o.optInt("m", 0),
+                    on = o.optBoolean("on", true),
+                    days = o.optInt("days", 127),
+                    label = o.optString("label"),
+                    soft = if (oldSoft != null || oldMelody) legacyPair.first else o.optString("soft", "soft_dawn"),
+                    sound = if (oldSoft != null || oldMelody) legacyPair.second else o.optString("sound", "alarm_bells"),
+                    softMinutes = oldSoft?.toInt()?.coerceIn(0, 60)
+                        ?: o.optInt("softMinutes", -1).takeIf { it >= 0 }
+                )
             }.toMutableList()
+            if (migrated) save(c, alarms)
+            alarms
         } catch (e: Exception) { mutableListOf() }
     }
 
     fun save(c: Context, l: List<Alarm>) {
         val a = JSONArray()
         l.forEach { a.put(JSONObject().put("id", it.id).put("h", it.h).put("m", it.m).put("on", it.on).put("days", it.days)
-            .put("label", it.label).put("soft", it.soft).put("sound", it.sound)) }
+            .put("label", it.label).put("soft", it.soft).put("sound", it.sound).put("softMinutes", it.softMinutes)) }
         p(c).edit().putString("alarms", a.toString()).apply()
     }
 
     fun update(c: Context, a: Alarm) { val l = load(c); val i = l.indexOfFirst { it.id == a.id }; if (i >= 0) { l[i] = a; save(c, l) } }
     fun nextId(l: List<Alarm>) = (l.maxOfOrNull { it.id } ?: 0) + 1
+
+    private fun legacyMelody(index: Int, uri: String): Pair<String, String> {
+        if (uri.isNotBlank()) return "uri:$uri" to "uri:$uri"
+        return when (index) {
+            1 -> "bells_soft" to "bells_main"
+            2 -> "piano_soft" to "piano_main"
+            3 -> "birds_soft" to "birds_main"
+            4 -> "beat_soft" to "beat_main"
+            else -> "soft" to "alarm"
+        }
+    }
 }
 
 object Sounds {
     val soft = listOf("soft_dawn" to "Рассвет", "soft_ocean" to "Океан", "soft_musicbox" to "Музыкальная шкатулка",
-        "soft_forest" to "Лес", "soft_piano" to "Пианино")
-    val alarm = listOf("alarm_bells" to "Колокольчики", "alarm_pulse" to "Пульс", "alarm_lighthouse" to "Маяк", "alarm_synth" to "Космос")
+        "soft_forest" to "Лес", "soft_piano" to "Пианино", "soft" to "Рассвет (классика)",
+        "bells_soft" to "Колокольчики (классика)", "piano_soft" to "Пианино (классика)",
+        "birds_soft" to "Птицы", "beat_soft" to "Бодрый бит")
+    val alarm = listOf("alarm_bells" to "Колокольчики", "alarm_pulse" to "Пульс", "alarm_lighthouse" to "Маяк", "alarm_synth" to "Космос",
+        "alarm" to "Рассвет (классика)", "bells_main" to "Колокольчики (классика)", "piano_main" to "Пианино (классика)",
+        "birds_main" to "Птицы", "beat_main" to "Бодрый бит")
 
     fun title(k: String) = (soft + alarm).firstOrNull { it.first == k }?.second ?: "Свой файл"
 
@@ -118,7 +162,7 @@ object Sched {
     fun set(c: Context, a: Alarm, after: Long = System.currentTimeMillis()): Long {
         val main = if (a.on && Store.master(c)) next(a, after) else -1
         if (main < 0) { cancel(c, a); return -1 }
-        val soft = c.getSharedPreferences("a", 0).getInt("soft", 10)
+        val soft = a.softMinutes ?: c.getSharedPreferences("a", 0).getInt("soft", 10)
         val trigger = maxOf(main - soft * 60000L, System.currentTimeMillis() + 1500)
         val show = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         c.getSystemService(AlarmManager::class.java).setAlarmClock(AlarmManager.AlarmClockInfo(trigger, show), pi(c, a, main))

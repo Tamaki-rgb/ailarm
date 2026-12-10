@@ -56,6 +56,7 @@ class MainActivity : GlassActivity() {
         col.addView(card(tv("Цели на день", 17f, 255).apply { setPadding(0, 0, 0, dp(10)) }, list, addRow))
         setContentView(page(col))
 
+        Sched.setAll(this)
         renderGoals()
         requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS, android.Manifest.permission.ACCESS_COARSE_LOCATION), 1)
     }
